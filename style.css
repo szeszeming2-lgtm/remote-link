@@ -204,6 +204,24 @@ input[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 
 .sw { width: 36px; height: 36px; border-radius: 50%; border: 3px solid transparent; }
 .sw.on { border-color: #fff; box-shadow: 0 0 0 2px var(--bg) inset; }
 
+/* QR code linking */
+.qr-card { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; padding: 18px; border-radius: var(--r); background: linear-gradient(135deg, rgba(91,140,255,.14), rgba(18,26,48,.85)); border: 1px solid var(--line2); }
+.qr-box { width: 172px; height: 172px; padding: 0; border-radius: 16px; overflow: hidden; background: #fff; flex: none; box-shadow: 0 8px 26px rgba(0,0,0,.35); }
+.qr-box svg { width: 100%; height: 100%; display: block; }
+.qr-box.sm { width: 132px; height: 132px; border-radius: 12px; }
+.qr-steps { flex: 1; min-width: 200px; }
+.qr-steps b:first-child { font-size: 18px; }
+.qr-steps ol { margin: 8px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 4px; }
+.flat { margin: 0; }
+.st-drawer .qr-box { width: 200px; height: 200px; margin: 4px 0 8px; }
+.st-link { display: flex; align-items: center; gap: 16px; margin-top: 18px; padding: 14px; border-radius: 18px; background: rgba(255,255,255,.06); text-align: left; max-width: 560px; }
+.st-link-text { display: flex; flex-direction: column; gap: 6px; }
+.st-link-text b { font-size: 17px; }
+.st-link-text p { margin: 0 !important; font-size: 14px; }
+.st-idle { overflow-y: auto; }
+@media (max-height: 760px) { .st-clock { font-size: clamp(48px, 9vw, 110px); } .st-idle p { margin: 2px 0 4px; } }
+@media (max-width: 520px) { .st-link { flex-direction: column; text-align: center; } .st-link .row { justify-content: center; } }
+
 /* modal + toasts (inside #layer, which stays visible in full screen) */
 #layer { position: relative; z-index: 100; }
 .modal-wrap { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 18px; background: rgba(4,7,16,.6); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); opacity: 0; transition: opacity .18s; }

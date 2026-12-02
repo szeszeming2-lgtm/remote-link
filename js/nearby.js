@@ -11,15 +11,39 @@ import { Signal, payload, newCid } from './signal.js';
 import { sig, dial } from './net.js';
 import { emit, on, rid, sha256hex, cleanName } from './util.js';
 
-const SLOTS = 12;
+const SLOTS = 8;
 export const found = new Map(); // id -> { id, name, kind, color, seen }
-export const state = { status: 'starting', slot: -1, hash: '' };
-let lobby = null, codeSig = null, codeTimer = 0, ipTimer = 0, started = false;
+export const state = { status: 'starting', keys: [] };
+const nets = new Map(); // network hash -> { hash, sig, slot }
+let codeSig = null, codeTimer = 0, started = false;
 const codeWaits = new Map(); // code -> resolve
 
-async function publicIp() {
-  const test = localStorage.getItem('rl.test.ip');
-  if (test) return test;
+// Two ways to learn "which network am I on":
+// 1. a STUN check (the same thing video calls use). iCloud Private Relay doesn't hide this one,
+//    and on IPv6 Wi-Fi every device on the network shares the first half of its address.
+// 2. asking api.ipify.org (a backup when STUN is blocked).
+// Devices that share any of these find each other.
+function stunAddrs(ms = 3500) {
+  return new Promise((resolve) => {
+    const out = new Set();
+    let pc;
+    try { pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] }); } catch { resolve([]); return; }
+    let done = false;
+    const finish = () => { if (done) return; done = true; try { pc.close(); } catch {} resolve([...out]); };
+    pc.onicecandidate = (e) => {
+      if (!e.candidate) return finish();
+      const c = e.candidate;
+      const parts = (c.candidate || '').split(' ');
+      const type = c.type || parts[7];
+      const addr = c.address || parts[4];
+      if (type === 'srflx' && addr) out.add(addr);
+    };
+    pc.createDataChannel('probe');
+    pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
+    setTimeout(finish, ms);
+  });
+}
+async function ipify() {
   for (const u of ['https://api.ipify.org?format=json', 'https://ipv4.icanhazip.com']) {
     try {
       const ctl = new AbortController();
@@ -33,8 +57,40 @@ async function publicIp() {
   }
   return null;
 }
+function expand6(a) {
+  a = String(a).split('%')[0].toLowerCase();
+  if (!/^[0-9a-f:]+$/.test(a)) return null;
+  const halves = a.split('::');
+  if (halves.length > 2) return null;
+  const L = halves[0] ? halves[0].split(':') : [];
+  const R = halves.length === 2 ? (halves[1] ? halves[1].split(':') : []) : null;
+  const g = R === null ? L : [...L, ...new Array(8 - L.length - R.length).fill('0'), ...R];
+  if (g.length !== 8 || g.some((x) => !/^[0-9a-f]{1,4}$/.test(x))) return null;
+  return g.map((x) => x.replace(/^0+(?=.)/, ''));
+}
+/** A network "key" for an address: the whole IPv4 address, or the first half of an IPv6 one. */
+export function keyOf(a) {
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a)) {
+    const [x, y] = a.split('.').map(Number);
+    if (x === 10 || x === 127 || (x === 192 && y === 168) || (x === 172 && y >= 16 && y < 32) || (x === 100 && y >= 64 && y < 128)) return null;
+    return 'v4:' + a;
+  }
+  const g = expand6(a);
+  if (!g || /^(fe8|fe9|fea|feb|fc|fd)/.test(g[0].padStart(4, '0'))) return null;
+  return 'v6:' + g.slice(0, 4).join(':');
+}
+async function networkKeys() {
+  const test = localStorage.getItem('rl.test.ip');
+  if (test) return ['v4:' + test];
+  const [stun, ip] = await Promise.all([stunAddrs(), ipify()]);
+  const keys = new Set();
+  for (const a of stun) { const k = keyOf(a); if (k) keys.add(k); }
+  if (ip) keys.add('v4:' + ip);
+  return [...keys].sort().slice(0, 3);
+}
 
-const lobbyId = (n) => `rlnkl${state.hash}s${n}`;
+export const debugKeys = () => networkKeys();
+const lobbyId = (hash, n) => `rlnkl${hash}s${n}`;
 const info = (extra) => ({ v: 1, name: me.name, kind: me.kind, color: me.color, ...extra });
 const linked = (id) => links.some((l) => l.id === id);
 
@@ -47,33 +103,34 @@ export function start() {
   });
   setInterval(() => { if (!document.hidden) scan(); }, 6000);
   setInterval(prune, 3000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) { lobby?.wake(); scan(); } });
-  addEventListener('online', refreshIp);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { for (const n of nets.values()) n.sig?.wake(); scan(); } });
+  addEventListener('online', refreshNets);
   on('net', (s) => { if (s === 'on') scan(); });
-  refreshIp();
-  ipTimer = setInterval(refreshIp, 120000);
+  refreshNets();
+  setInterval(refreshNets, 120000);
 }
 
-async function refreshIp() {
-  const ip = await publicIp();
-  if (!ip) {
-    if (!state.hash) { state.status = 'noip'; emit('nearby'); }
+async function refreshNets() {
+  const keys = await networkKeys();
+  state.keys = keys;
+  if (!keys.length) {
+    if (!nets.size) { state.status = 'noip'; emit('nearby'); }
     return;
   }
-  const hash = (await sha256hex('remote-link|wifi|v1|' + ip)).slice(0, 12);
-  if (hash === state.hash && lobby) return;
-  state.hash = hash;
-  found.clear();
-  claim(0);
+  const hashes = await Promise.all(keys.map(async (k) => (await sha256hex('remote-link|net|v2|' + k)).slice(0, 12)));
+  let changed = false;
+  for (const [h, n] of nets) if (!hashes.includes(h)) { n.sig?.stop(); nets.delete(h); changed = true; }
+  for (const h of hashes) if (!nets.has(h)) { const n = { hash: h, sig: null, slot: -1 }; nets.set(h, n); claim(n, 0); changed = true; }
+  if (changed) { found.clear(); emit('nearby'); }
 }
 
-function claim(n) {
-  lobby?.stop();
-  lobby = null;
-  if (n >= SLOTS) { state.status = 'full'; state.slot = -1; emit('nearby'); return; }
-  const s = (lobby = new Signal(lobbyId(n), rid(12)).start());
-  s.addEventListener('open', () => { state.slot = n; state.status = 'on'; emit('nearby'); scan(); });
-  s.addEventListener('taken', () => { if (lobby === s) claim(n + 1); });
+function claim(n, k) {
+  n.sig?.stop();
+  n.sig = null;
+  if (k >= SLOTS) { n.slot = -1; return; }
+  const s = (n.sig = new Signal(lobbyId(n.hash, k), rid(12)).start());
+  s.addEventListener('open', () => { n.slot = k; state.status = 'on'; emit('nearby'); scan(); });
+  s.addEventListener('taken', () => { if (n.sig === s) claim(n, k + 1); });
   s.addEventListener('msg', (e) => onSpotMsg(e.detail));
 }
 
@@ -99,10 +156,12 @@ function prune() {
 }
 
 export function scan() {
-  if (!sig?.open || !state.hash) return;
-  for (let n = 0; n < SLOTS; n++) {
-    if (n === state.slot) continue;
-    sig.send('OFFER', lobbyId(n), payload('OFFER', newCid(), info({ rl: 'hello' })));
+  if (!sig?.open) return;
+  for (const n of nets.values()) {
+    for (let k = 0; k < SLOTS; k++) {
+      if (k === n.slot) continue;
+      sig.send('OFFER', lobbyId(n.hash, k), payload('OFFER', newCid(), info({ rl: 'hello' })));
+    }
   }
 }
 

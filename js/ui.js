@@ -7,6 +7,7 @@ import { transfers, received, sendFiles, sendNote, deleteItem } from './files.js
 import * as stage from './stage.js';
 import { h, $, on, emit, ago, fmtBytes, fmtTime, safeUrl, isIOS, isStandalone, isTouch, clamp } from './util.js';
 import { icon, devIcon, KINDS } from './icons.js';
+import { qrSvg } from './qr.js';
 
 const app = $('#app');
 const layer = $('#layer');
@@ -75,6 +76,7 @@ export function start() {
   toastsEl = h('div', { class: 'toasts', 'aria-live': 'polite' });
   layer.append(toastsEl);
   stage.setDrawerRenderer(renderDrawer);
+  stage.setIdleRenderer(renderIdleLink);
 
   addEventListener('hashchange', route);
   route();
@@ -140,7 +142,6 @@ function banners() {
 let linking = null; // { id, m }
 export function linkTo(id, name) {
   if (getLink(id)) { go('#/d/' + id); return; }
-  if (!sig?.open) { toast('Still connecting. Try again in a moment.'); return; }
   linking?.m.close();
   const m = modal({
     title: `Linking with ${name}`,
@@ -149,7 +150,35 @@ export function linkTo(id, name) {
     onClose: () => { if (linking?.m === m) { cancelLink(id); linking = null; } },
   });
   linking = { id, m, t: setTimeout(() => { if (linking?.m === m && !getLink(id)) m.set([h('p', null, `${name} didn’t answer. Make sure Remote Link is open on it, then try again.`)], [{ label: 'OK', fn: (mm) => mm.close() }]); }, 45000) };
-  dial(id, 'link');
+  if (sig?.open) dial(id, 'link');
+  else { const off = on('net', (st) => { if (st === 'on') { off(); if (linking?.m === m) dial(id, 'link'); } }); } // opened from a QR code: wait until we're connected
+}
+
+// ---- QR code: point a phone's Camera at it to link (works on any network, even with a VPN)
+export const inviteUrl = () => `${location.origin}${location.pathname}#link=${me.id}`;
+let qrCache = null;
+const qrMarkup = () => (qrCache && qrCache.url === inviteUrl() ? qrCache.svg : (qrCache = { url: inviteUrl(), svg: qrSvg(inviteUrl()) }).svg);
+function qrCard() {
+  return h('div', { class: 'qr-card' },
+    h('div', { class: 'qr-box', svg: qrMarkup() }),
+    h('div', { class: 'qr-steps' },
+      h('b', null, 'Link a phone with its camera'),
+      h('ol', null,
+        h('li', null, 'Open the ', h('b', null, 'Camera'), ' on your phone.'),
+        h('li', null, 'Point it at this square.'),
+        h('li', null, 'Tap the link that pops up.'),
+        h('li', null, 'Tap ', h('b', null, 'Link'), ' on this screen.')),
+      h('p', { class: 'mute small' }, 'Works on any Wi-Fi or mobile data, even with a VPN.')));
+}
+/** What the full-screen Screen shows so other devices can link without leaving full screen. */
+function renderIdleLink(el) {
+  const near = nearby.unlinked();
+  el.replaceChildren(
+    h('div', { class: 'qr-box sm', svg: qrMarkup() }),
+    h('div', { class: 'st-link-text' },
+      h('b', null, 'Link another device'),
+      h('p', null, 'Point its Camera at this square, or tap it below if it’s nearby.'),
+      h('div', { class: 'row wrap' }, ...near.slice(0, 4).map((d) => h('button', { class: 'btn sm pri', onclick: (e) => { e.stopPropagation(); linkTo(d.id, d.name); }, svg: icon('link') }, `Link ${d.name}`)))));
 }
 
 function wirePrompts() {
@@ -329,9 +358,10 @@ function nearbyBody(list) {
   const near = nearby.unlinked();
   if (near.length) return near.map(nearCard);
   const st = nearby.state.status;
-  if (st === 'noip') return [h('div', { class: 'empty' }, h('p', null, 'Couldn’t check which Wi-Fi you’re on. Use a code to link instead.'))];
+  const tip = h('p', { class: 'mute small' }, 'Not showing up? A VPN, iCloud Private Relay or mobile data can hide it. ', me.kind === 'phone' ? 'Scan the QR code on the computer instead.' : 'Use the QR code above instead.');
+  if (st === 'noip') return [h('div', { class: 'empty' }, h('p', null, 'Couldn’t check which Wi-Fi you’re on.'), tip)];
   return [h('div', { class: 'empty scanning' }, h('div', { class: 'radar-anim' }, h('i'), h('i'), h('span', { svg: icon(me.kind === 'phone' ? 'phone' : 'laptop') })),
-    h('div', null, h('b', null, 'Looking for devices…'), h('p', { class: 'mute' }, list ? 'Open Remote Link on another device on the same Wi-Fi. It shows up here.' : 'Open this page on your other device, on the same Wi-Fi, and it shows up here. Different network? Use a code.')))];
+    h('div', null, h('b', null, 'Looking for devices…'), h('p', { class: 'mute' }, 'Open Remote Link on your other device, on the same Wi-Fi. It shows up here.'), tip))];
 }
 
 function homeView() {
@@ -342,6 +372,9 @@ function homeView() {
       el.replaceChildren(
         (meEl = h('section', { class: 'hero' })),
         h('section', { class: 'sec' }, h('h2', null, 'Your devices'), (linksEl = h('div', { class: 'grid' }))),
+        me.kind === 'phone'
+          ? h('section', { class: 'sec' }, h('h2', null, 'Link with a computer'), h('div', { class: 'panel' }, h('p', { class: 'flat' }, 'Open Remote Link on the computer. Then point this phone’s ', h('b', null, 'Camera'), ' at the square code on its screen and tap the link that pops up.')))
+          : h('section', { class: 'sec' }, h('h2', null, 'Link with a QR code'), qrCard()),
         h('section', { class: 'sec' }, h('h2', null, h('span', { class: 'pulse-ic', svg: icon('radar') }), 'Nearby on your Wi-Fi'), (nearEl = h('div', { class: 'grid' }))),
         h('section', { class: 'sec' }, h('h2', null, 'Link another way'),
           h('div', { class: 'row wrap' }, btn('hash', 'Show my code', showCodeModal), btn('plus', 'Type a code', enterCodeModal), btn('share', 'Send an invite link', shareInvite)),
@@ -752,7 +785,10 @@ function renderDrawer(body) {
     ...(links.length ? links.map((l) => { const st = statusLine(l); return h('div', { class: 'drow' }, devBadge(l.kind, l.color, 'sm'), h('div', { class: 'card-text' }, h('b', null, l.name), h('div', { class: 'status small' }, h('i', { class: 'dot ' + st.cls }), st.text)), isOnline(l.id) ? btn('remote', 'Remote', () => go(`#/d/${l.id}/remote`), 'sm') : null); }) : [h('p', { class: 'mute small' }, 'None yet.')]),
     h('h4', null, 'Nearby'),
     ...(near.length ? near.map((d) => h('div', { class: 'drow' }, devBadge(d.kind, d.color, 'sm'), h('div', { class: 'card-text' }, h('b', null, d.name), h('div', { class: 'mute small' }, 'On your Wi-Fi')), btn('link', 'Link', () => linkTo(d.id, d.name), 'sm pri'))) : [h('p', { class: 'mute small' }, 'Looking for devices on your Wi-Fi…')]),
+    h('h4', null, 'Link with a camera'),
+    h('div', { class: 'qr-box', svg: qrMarkup() }),
+    h('p', { class: 'mute small' }, 'Point the other device’s Camera at this square.'),
     h('div', { class: 'row wrap' }, btn('hash', 'Show my code', showCodeModal, 'sm'), btn('plus', 'Type a code', enterCodeModal, 'sm')));
 }
 
-export const debug = { linkTo, showCodeModal, enterCodeModal, parseYouTube };
+export const debug = { linkTo, showCodeModal, enterCodeModal, parseYouTube, inviteUrl };

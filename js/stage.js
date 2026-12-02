@@ -19,10 +19,11 @@ let grid = false, pointing = false;
 const tiles = new Map(); // key -> { key, wrap, video, label, ptrs, self }
 const controllers = new Set();
 const stagePtrs = new Map();
-let calmT = 0, statusT = 0, wake = null, drawerRender = null;
+let calmT = 0, statusT = 0, wake = null, drawerRender = null, idleRender = null, idleLinkEl = null;
 
 export const isOpen = () => !!root && !root.hidden;
 export const setDrawerRenderer = (fn) => { drawerRender = fn; };
+export const setIdleRenderer = (fn) => { idleRender = fn; };
 
 // ---------------------------------------------------------------- full screen
 export const fsSupported = () => !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
@@ -73,8 +74,9 @@ function build() {
     h('p', null, 'Photos, videos, YouTube, messages and live screens from your linked devices show up here. They can control it like a remote.'),
     chipsEl,
     h('div', { class: 'st-idle-btns' },
-      h('button', { class: 'btn pri', onclick: (e) => { e.stopPropagation(); enterFs(); }, svg: icon('expand') }, 'Full screen'),
-      h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); openDrawer(); }, svg: icon('devices') }, 'Devices')));
+      h('button', { class: 'btn pri st-idle-fs', onclick: (e) => { e.stopPropagation(); enterFs(); }, svg: icon('expand') }, 'Full screen'),
+      h('button', { class: 'btn', onclick: (e) => { e.stopPropagation(); openDrawer(); }, svg: icon('devices') }, 'Devices')),
+    (idleLinkEl = h('div', { class: 'st-link' })));
   ptrLayer = h('div', { class: 'st-ptrs' });
   fsAsk = h('button', { class: 'st-fsask', hidden: true, onclick: (e) => { e.stopPropagation(); enterFs(); } },
     h('span', { svg: icon('expand') }), h('b', null, 'Tap to go full screen'), h('small', { class: 'st-fsask-who' }));
@@ -109,6 +111,7 @@ function tickClock() {
   if (n) n.textContent = me.name;
   chipsEl.replaceChildren(...onlinePeers().map((p) => h('span', { class: 'chip' }, h('i', { class: 'dot on' }), p.info.name)));
   if (!onlinePeers().length) chipsEl.append(h('span', { class: 'chip mute' }, 'No linked devices online yet'));
+  if (idleRender && idleLinkEl && !idleEl.hidden) idleRender(idleLinkEl);
 }
 
 function wakeBar() {
@@ -364,6 +367,8 @@ function syncBar() {
   gridBtn.classList.toggle('on', grid);
   closeBtn.hidden = !focus;
   fsBtn.innerHTML = icon(isFs() ? 'shrink' : 'expand');
+  const idleFs = $('.st-idle-fs', root);
+  if (idleFs) idleFs.hidden = isFs();
   fsBtn.title = isFs() ? 'Leave full screen' : 'Full screen';
 }
 
@@ -456,6 +461,8 @@ on('incoming', (e) => {
 });
 on('shares', () => { if (isOpen()) layout(); });
 on('peer', () => { if (isOpen()) tickClock(); });
+on('nearby', () => { if (isOpen()) { tickClock(); refreshDrawer(); } });
+on('links', () => { if (isOpen()) tickClock(); });
 
 on('stagefile', (it) => {
   const kind = it.mime.startsWith('image/') ? 'image' : it.mime.startsWith('video/') ? 'video' : it.mime.startsWith('audio/') ? 'audio' : null;
